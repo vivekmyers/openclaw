@@ -30,6 +30,12 @@ export const PluginSourceSnapshotDescriptorSchema = z.strictObject({
 
 export type PluginSourceSnapshotDescriptor = z.infer<typeof PluginSourceSnapshotDescriptorSchema>;
 
+/** Runtime-reachable persisted snapshots, keyed by plugin id, with their capture owner. */
+export type PluginRuntimeSourceSnapshots = {
+  stateDir: string;
+  byPluginId: Readonly<Record<string, PluginSourceSnapshotDescriptor>>;
+};
+
 export type PluginSourceSnapshotBinding = Pick<
   PluginSourceSnapshotDescriptor,
   | "installRecordHash"

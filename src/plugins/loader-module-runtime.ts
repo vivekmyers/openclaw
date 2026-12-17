@@ -45,6 +45,10 @@ import {
   preparePluginLoaderAliases,
   resolvePluginRuntimeModulePathWithDiagnostics,
 } from "./sdk-alias.js";
+import type {
+  PluginRuntimeSourceSnapshots,
+  PluginSourceSnapshotDescriptor,
+} from "./plugin-source-snapshot.types.js";
 import type { OpenClawPluginDefinition } from "./types.js";
 
 const LAZY_RUNTIME_PROPERTIES = {
@@ -171,6 +175,31 @@ async function prepareBundledIdentity(
   }
 }
 
+/**
+ * Reuse a persisted source snapshot when present, but never let a stale, removed, or
+ * inaccessible snapshot fail a plugin load: recapture the current source on any error.
+ */
+type PluginArtifactCapture = {
+  rootDir: string;
+  source: string | readonly string[];
+  standalone?: boolean;
+  independentOperationSource?: true;
+  bundledReload?: boolean;
+  sourceSnapshot?: { descriptor: PluginSourceSnapshotDescriptor; stateDir: string };
+};
+
+async function preparePluginArtifactWithSnapshotFallback(capture: PluginArtifactCapture) {
+  const { preparePluginGenerationArtifact } = await import("./plugin-generation-worker.js");
+  if (!capture.sourceSnapshot) {
+    return await preparePluginGenerationArtifact(capture);
+  }
+  try {
+    return await preparePluginGenerationArtifact(capture);
+  } catch {
+    return await preparePluginGenerationArtifact({ ...capture, sourceSnapshot: undefined });
+  }
+}
+
 export function createPluginModuleLoader(options: {
   devSourceRoot?: string | null;
   pluginSdkResolution?: PluginSdkResolutionPreference;
@@ -178,6 +207,8 @@ export function createPluginModuleLoader(options: {
   loaderFilename?: string;
   installNativeSdkResolver?: boolean;
   expectedSourceDigests?: Readonly<Record<string, string>>;
+  /** Persisted immutable source snapshots reused in place of a fresh capture when present. */
+  runtimeSourceSnapshots?: PluginRuntimeSourceSnapshots;
   bundledCodeReloadPluginIds?: readonly string[];
 }) {
   const cache = getPluginCache();
@@ -186,6 +217,15 @@ export function createPluginModuleLoader(options: {
     expectedSourceDigests: options.expectedSourceDigests
       ? { ...options.expectedSourceDigests }
       : undefined,
+    runtimeSourceSnapshots: options.runtimeSourceSnapshots,
+  };
+  // Immutable persisted source is only reused for plugins the current index still owns.
+  const reusableSourceSnapshot = (pluginId: string) => {
+    const snapshots = captured.runtimeSourceSnapshots;
+    const descriptor = snapshots?.byPluginId[pluginId];
+    return descriptor && snapshots
+      ? { sourceSnapshot: { descriptor, stateDir: snapshots.stateDir } }
+      : {};
   };
   const createLoaderForModule = (modulePath: string) => {
     if (captured.installNativeSdkResolver !== false && captured.tryNative !== false) {
@@ -283,14 +323,13 @@ export function createPluginModuleLoader(options: {
               source: modulePath,
               standalone: owner.standalone,
               bundledReload: bundledCodeReload,
+              ...reusableSourceSnapshot(owner.record.id),
             };
         const preparedBundledIdentity = sharedBundled
           ? await prepareBundledIdentity(owner.record.id, owner.rootDir)
           : undefined;
         const preparedArtifact = capture
-          ? await (
-              await import("./plugin-generation-worker.js")
-            ).preparePluginGenerationArtifact(capture)
+          ? await preparePluginArtifactWithSnapshotFallback(capture)
           : undefined;
         try {
           if (cache.retirement || isPluginRegistryRetired(owner.registry)) {

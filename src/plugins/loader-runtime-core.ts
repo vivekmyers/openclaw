@@ -256,6 +256,7 @@ export function* loadOpenClawPluginsSteps(
       devSourceRoot: context.devSourceRoot,
       pluginSdkResolution: options.pluginSdkResolution,
       expectedSourceDigests: options.expectedSourceDigests,
+      runtimeSourceSnapshots: options.runtimeSourceSnapshots ?? context.runtimeSourceSnapshots,
       bundledCodeReloadPluginIds: options.bundledCodeReloadPluginIds,
       ...overrides?.moduleLoader,
     });
