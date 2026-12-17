@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   createPluginInstallRecordMap,
   setPluginInstallRecordMapEntry,
@@ -9,8 +10,13 @@ import {
   preparePluginSourceSnapshot,
   type PreparedPluginSourceSnapshot,
 } from "./plugin-generation-worker.js";
+import { hashJson } from "./installed-plugin-index-hash.js";
 import { isManagedPluginSnapshotSource } from "./plugin-source-snapshot-options.js";
 import type { PluginSourceSnapshotPublication } from "./plugin-source-snapshot.types.js";
+
+/** Opaque, deterministic build-resolution fact binding a snapshot to its captured source. */
+const buildResolutionDigestFor = (rootDir: string) =>
+  createHash("sha256").update(`plugin-source-build:${rootDir}`).digest("hex");
 
 export async function preparePluginInstallSourceSnapshots(params: {
   installOwner: string;
@@ -22,6 +28,7 @@ export async function preparePluginInstallSourceSnapshots(params: {
 }) {
   const prepared = new Map<string, PreparedPluginSourceSnapshot>();
   const sourceSnapshots: PluginSourceSnapshotPublication[] = [];
+  const warnings: string[] = [];
   const dispose = async () => {
     const results = await Promise.allSettled(
       [...prepared.values()].map((entry) => entry.disposeAsync()),
@@ -54,9 +61,40 @@ export async function preparePluginInstallSourceSnapshots(params: {
       }
       if (prepared.size) {
         params.installRecord.sourceSnapshotDigests = digests;
+        // Publish one immutable source generation per installer-owned plugin so a later
+        // boot reuses captured bytes instead of recapturing them. A publication failure
+        // only forgoes reuse; it must never fail an otherwise valid installation.
+        const installRecordHash = hashJson(params.installRecord);
+        const packageIntegrity = params.installRecord.integrity ?? params.installRecord.npmIntegrity;
+        for (const manifest of params.manifests) {
+          const capture = prepared.get(manifest.id);
+          if (!capture) {
+            continue;
+          }
+          try {
+            await params.assertCurrent();
+            const descriptor = await capture.publish({
+              installRecordHash,
+              contentDigest: capture.contentDigest,
+              dependencyClosureDigest: capture.dependencyClosureDigest,
+              buildResolutionDigest: buildResolutionDigestFor(manifest.rootDir),
+              ...(packageIntegrity ? { packageIntegrity } : {}),
+            });
+            sourceSnapshots.push({
+              pluginId: manifest.id,
+              installOwner: params.installOwner,
+              rootDir: manifest.rootDir,
+              descriptor,
+            });
+          } catch (error) {
+            warnings.push(
+              `Plugin ${manifest.id} source snapshot publication failed: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+        }
       }
     }
-    return { sourceSnapshots, [Symbol.asyncDispose]: dispose };
+    return { sourceSnapshots, warnings, [Symbol.asyncDispose]: dispose };
   } catch (error) {
     const failures = [error];
     try {

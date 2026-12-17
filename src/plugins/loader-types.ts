@@ -9,6 +9,7 @@ import type { PluginManifestRegistry } from "./manifest-registry.js";
 import type { PluginModuleLoaderRecovery } from "./plugin-instance.types.js";
 import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
 import type { PluginRuntimeArtifact } from "./plugin-runtime-artifact-selection.js";
+import type { PluginRuntimeSourceSnapshots } from "./plugin-source-snapshot.types.js";
 import type { PluginRecord, PluginRegistry, PluginRegistryParams } from "./registry-types.js";
 import type { CreatePluginRuntimeOptions } from "./runtime/types.js";
 import type { PluginSdkResolutionPreference } from "./sdk-alias.js";
@@ -66,6 +67,8 @@ export type PluginLoadOptions = {
   moduleRecoveries?: ReadonlyMap<string, PluginRuntimeRecovery>;
   prepareRegistrationFailureCleanup?: (registry: PluginRegistry, record: PluginRecord) => void;
   expectedSourceDigests?: Readonly<Record<string, string>>;
+  /** Persisted immutable source snapshots this load may reuse instead of recapturing. */
+  runtimeSourceSnapshots?: PluginRuntimeSourceSnapshots;
   loadModules?: boolean;
   throwOnLoadError?: boolean;
   metadataSnapshot?: PluginMetadataSnapshot;
