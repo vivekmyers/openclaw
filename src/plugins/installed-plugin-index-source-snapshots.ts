@@ -13,7 +13,23 @@ import {
   type PluginSourceSnapshotIndexChange,
   type PluginSourceSnapshotIndexState,
   type PluginSourceSnapshotDescriptor,
+  type PluginRuntimeSourceSnapshots,
 } from "./plugin-source-snapshot.types.js";
+
+/** Persisted, valid snapshots the runtime loader may reuse for the current index generation. */
+export function extractRuntimePluginSourceSnapshots(
+  index: InstalledPluginIndex,
+  stateDir: string,
+): PluginRuntimeSourceSnapshots | undefined {
+  const byPluginId: Record<string, PluginSourceSnapshotDescriptor> = {};
+  for (const plugin of index.plugins) {
+    const parsed = PluginSourceSnapshotDescriptorSchema.safeParse(plugin.sourceSnapshot);
+    if (parsed.success) {
+      byPluginId[plugin.pluginId] = parsed.data;
+    }
+  }
+  return Object.keys(byPluginId).length ? { stateDir, byPluginId } : undefined;
+}
 
 export function reconcileRetiredPluginSourceSnapshots(
   previous: InstalledPluginIndex | null,

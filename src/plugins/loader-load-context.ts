@@ -19,7 +19,9 @@ import {
   type PluginActivationConfigSource,
 } from "./config-state.js";
 import { getCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
+import { resolveActivePluginInstallRoots } from "./install-root-context.js";
 import { extractPluginInstallRecordsFromInstalledPluginIndex } from "./installed-plugin-index-install-records.js";
+import { extractRuntimePluginSourceSnapshots } from "./installed-plugin-index-source-snapshots.js";
 import { loadInstalledPluginIndexInstallRecordsSync } from "./installed-plugin-index-record-reader.js";
 import type { PluginLoadOptions, PluginRuntimeSubagentMode } from "./loader-types.js";
 import { getPluginCache } from "./plugin-cache.js";
@@ -215,6 +217,16 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
         : loadInstalledPluginIndexInstallRecordsSync({ env }))),
     ...runtimeConfig.plugins?.installs,
   };
+  // Persisted immutable snapshots let the runtime reuse captured source across boots. Only the
+  // current metadata generation is authoritative, so an explicit install ledger alone is excluded.
+  const runtimeSourceSnapshots =
+    options.runtimeSourceSnapshots ??
+    (currentMetadataSnapshot
+      ? extractRuntimePluginSourceSnapshots(
+          currentMetadataSnapshot.index,
+          resolveActivePluginInstallRoots(env).stateDir,
+        )
+      : undefined);
   const discoveryContext = resolvePluginDiscoveryContext({
     workspaceDir: options.workspaceDir,
     loadPaths: trustNormalized.loadPaths,
@@ -447,6 +459,7 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
     runtimeSubagentMode,
     borrowedGatewayRuntime,
     installRecords,
+    runtimeSourceSnapshots,
     devSourceRoot: discoveryContext.devSourceRoot,
     cacheKey,
     resolveManifestCacheKey,

@@ -19,7 +19,7 @@ afterEach(async () => {
 });
 
 it.each(["demo", "constructor", "toString", "__proto__"])(
-  "records unexecuted install digests without publishing snapshots for %s",
+  "records unexecuted install digests and publishes a snapshot without running plugin code for %s",
   async (pluginId) => {
     const stateDir = fs.realpathSync(temp.make("plugin-install-snapshot-"));
     const rootDir = path.join(stateDir, "source");
@@ -57,9 +57,11 @@ it.each(["demo", "constructor", "toString", "__proto__"])(
       expect(firstDigests?.dependencyClosureDigest).toMatch(/^[a-f0-9]{64}$/);
       await using second = await prepare();
       expect(installRecord.sourceSnapshotDigests?.[pluginId]).toEqual(firstDigests);
-      expect(publishCalls).toHaveBeenCalledTimes(0);
-      expect(first.sourceSnapshots).toEqual([]);
-      expect(second.sourceSnapshots).toEqual([]);
+      // A managed install now publishes a reusable snapshot per prepared plugin without ever
+      // executing plugin code; the digest is recorded identically across repeated preparation.
+      expect(publishCalls).toHaveBeenCalledTimes(2);
+      expect(first.sourceSnapshots).toHaveLength(1);
+      expect(second.sourceSnapshots).toHaveLength(1);
       expect(fs.existsSync(marker)).toBe(false);
     });
   },
