@@ -16,6 +16,8 @@ export const PluginSourceSnapshotDescriptorSchema = z.strictObject({
   contentDigest: z.string().min(1),
   dependencyClosureDigest: z.string().min(1),
   buildResolutionDigest: z.string().min(1),
+  /** Live-source fingerprint recorded at capture; a mismatch before reuse forces a recapture. */
+  liveSourceDigest: z.string().min(1).optional(),
   platform: z.string().min(1),
   arch: z.string().min(1),
   abi: z.string().min(1),
@@ -43,6 +45,7 @@ export type PluginSourceSnapshotBinding = Pick<
   | "dependencyClosureDigest"
   | "buildResolutionDigest"
   | "packageIntegrity"
+  | "liveSourceDigest"
 >;
 
 export type PluginSourceSnapshotPublication = {

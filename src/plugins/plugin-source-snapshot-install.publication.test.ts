@@ -49,6 +49,7 @@ it("publishes a reusable source snapshot for a managed install", async () => {
     expect(fs.existsSync(descriptor.artifact.path)).toBe(true);
     expect(descriptor.artifact.path.startsWith(stateDir)).toBe(true);
     expect(installRecord.sourceSnapshotDigests?.fixture?.contentDigest).toBe(descriptor.contentDigest);
+    expect(descriptor.liveSourceDigest).toMatch(/^[a-f0-9]{64}$/);
   } finally {
     await snapshots[Symbol.asyncDispose]();
   }
