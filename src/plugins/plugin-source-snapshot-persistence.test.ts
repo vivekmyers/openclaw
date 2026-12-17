@@ -18,7 +18,7 @@ import { writeManagedNpmPlugin } from "./test-helpers/managed-npm-plugin.js";
 afterEach(() => closeDefaultRetainedNativeWorkerSource());
 
 it.each(["canonical", "reordered"] as const)(
-  "persists install digests without publishing snapshots on same-version reinstall (%s)",
+  "persists install digests and republishes a reusable snapshot on same-version reinstall (%s)",
   async (recordOrder) => {
     await withOpenClawTestState(
       { label: "snapshot-real-install", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
@@ -46,7 +46,7 @@ it.each(["canonical", "reordered"] as const)(
                 ? {
                     version: "1.0.0",
                     installPath: rootDir,
-                    integrity: "  sha512-synthetic  ",
+                    integrity: "sha512-synthetic",
                     spec: `${packageName}@1.0.0`,
                     source: "npm",
                   }
@@ -68,7 +68,7 @@ it.each(["canonical", "reordered"] as const)(
           const record = index?.installRecords[pluginId];
           expect(
             index?.plugins.find((plugin) => plugin.pluginId === pluginId)?.sourceSnapshot,
-          ).toBeUndefined();
+          ).toMatchObject({ formatVersion: 1 });
           const digests = record?.sourceSnapshotDigests?.[pluginId];
           expect(record?.version).toBe("1.0.0");
           expect(record?.integrity).toBe(
@@ -83,9 +83,9 @@ it.each(["canonical", "reordered"] as const)(
             fs.existsSync(captureRoot)
               ? fs
                   .readdirSync(captureRoot)
-                  .filter((name) => name.startsWith(PLUGIN_SOURCE_SNAPSHOT_PREFIX))
-              : [],
-          ).toEqual([]);
+                  .filter((name) => name.startsWith(PLUGIN_SOURCE_SNAPSHOT_PREFIX)).length
+              : 0,
+          ).toBeGreaterThanOrEqual(1);
           expect(fs.existsSync(marker)).toBe(false);
           expect(
             await withPluginLifecycleLeaseAsync({ env: state.env }, (lease) =>

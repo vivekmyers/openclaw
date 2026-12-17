@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   createPluginInstallRecordMap,
+  normalizePluginInstallRecord,
   setPluginInstallRecordMapEntry,
 } from "../config/plugin-install-record-map.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
@@ -12,6 +13,7 @@ import {
 } from "./plugin-generation-worker.js";
 import { hashJson } from "./installed-plugin-index-hash.js";
 import { isManagedPluginSnapshotSource } from "./plugin-source-snapshot-options.js";
+import { computePluginLiveSourceSignature } from "./plugin-source-live-signature.js";
 import type { PluginSourceSnapshotPublication } from "./plugin-source-snapshot.types.js";
 
 /** Opaque, deterministic build-resolution fact binding a snapshot to its captured source. */
@@ -27,6 +29,8 @@ export async function preparePluginInstallSourceSnapshots(params: {
   assertCleanupOwned: () => void | Promise<void>;
 }) {
   const prepared = new Map<string, PreparedPluginSourceSnapshot>();
+  // Live-source fingerprints recorded at capture; a later source change invalidates reuse.
+  const liveSourceDigests = new Map<string, string>();
   const sourceSnapshots: PluginSourceSnapshotPublication[] = [];
   const warnings: string[] = [];
   const dispose = async () => {
@@ -53,6 +57,11 @@ export async function preparePluginInstallSourceSnapshots(params: {
           stateDir: params.stateDir,
         });
         prepared.set(manifest.id, capture);
+        try {
+          liveSourceDigests.set(manifest.id, computePluginLiveSourceSignature(manifest.rootDir));
+        } catch {
+          // A source that cannot be fingerprinted simply forgoes reuse; never fail the install.
+        }
         await params.assertCurrent();
         setPluginInstallRecordMapEntry(digests, manifest.id, {
           contentDigest: capture.contentDigest,
@@ -64,8 +73,13 @@ export async function preparePluginInstallSourceSnapshots(params: {
         // Publish one immutable source generation per installer-owned plugin so a later
         // boot reuses captured bytes instead of recapturing them. A publication failure
         // only forgoes reuse; it must never fail an otherwise valid installation.
-        const installRecordHash = hashJson(params.installRecord);
-        const packageIntegrity = params.installRecord.integrity ?? params.installRecord.npmIntegrity;
+        // Hash the record exactly as the store persists it (schema-parsed, field-normalized) so the
+        // published descriptor binds the same revision the index retains; hashing the raw input can
+        // differ only by key order or untrimmed fields and would be rejected at publication.
+        const recordedInstall =
+          normalizePluginInstallRecord(params.installRecord) ?? params.installRecord;
+        const installRecordHash = hashJson(recordedInstall);
+        const packageIntegrity = recordedInstall.integrity ?? recordedInstall.npmIntegrity;
         for (const manifest of params.manifests) {
           const capture = prepared.get(manifest.id);
           if (!capture) {
@@ -78,6 +92,7 @@ export async function preparePluginInstallSourceSnapshots(params: {
               contentDigest: capture.contentDigest,
               dependencyClosureDigest: capture.dependencyClosureDigest,
               buildResolutionDigest: buildResolutionDigestFor(manifest.rootDir),
+              liveSourceDigest: liveSourceDigests.get(manifest.id),
               ...(packageIntegrity ? { packageIntegrity } : {}),
             });
             sourceSnapshots.push({

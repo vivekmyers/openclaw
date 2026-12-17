@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
 import { loadOpenClawPluginsAsync } from "./loader.js";
 import {
@@ -11,6 +13,7 @@ import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import * as preparation from "./plugin-generation-worker.js";
 import { preparePluginSourceSnapshot } from "./plugin-generation-worker.js";
 import { withPluginSourceCaptureStorage } from "./plugin-source-capture-context.js";
+import { computePluginLiveSourceSignature } from "./plugin-source-live-signature.js";
 import type { PluginSourceSnapshotDescriptor } from "./plugin-source-snapshot.types.js";
 
 afterEach(() => {
@@ -19,7 +22,7 @@ afterEach(() => {
 });
 afterAll(cleanupPluginLoaderFixturesForTest);
 
-async function publishSnapshot(stateDir: string, rootDir: string) {
+async function publishSnapshot(stateDir: string, rootDir: string, liveSourceDigest?: string) {
   return await withPluginSourceCaptureStorage({ stateDir, placement: "state" }, async () => {
     const snapshot = await preparePluginSourceSnapshot({ stateDir, rootDir });
     try {
@@ -29,6 +32,7 @@ async function publishSnapshot(stateDir: string, rootDir: string) {
           contentDigest: snapshot.contentDigest,
           dependencyClosureDigest: snapshot.dependencyClosureDigest,
           buildResolutionDigest: "runtime-reuse",
+          ...(liveSourceDigest ? { liveSourceDigest } : {}),
         })),
         installedRevision: 1,
       };
@@ -104,4 +108,43 @@ it("falls back to a fresh capture when the persisted snapshot is unusable", asyn
     ),
   );
   expect(registry.plugins.find(({ id }) => id === plugin.id)?.status).toBe("loaded");
+});
+
+it("records a deterministically changing fingerprint of the live plugin source", () => {
+  const plugin = writePlugin({
+    id: "live-signature",
+    registration: 'api.registerProvider({ id: "sig", label: "Sig", auth: [] });',
+  });
+  const baseline = computePluginLiveSourceSignature(plugin.dir);
+  expect(computePluginLiveSourceSignature(plugin.dir)).toBe(baseline);
+  fs.writeFileSync(path.join(plugin.dir, "added.js"), "export const added = 1;");
+  expect(computePluginLiveSourceSignature(plugin.dir)).not.toBe(baseline);
+});
+
+it("skips reuse when the live source no longer matches the persisted snapshot", async () => {
+  useNoBundledPlugins();
+  const plugin = writePlugin({
+    id: "reuse-stale",
+    registration: 'api.registerProvider({ id: "stale", label: "Stale", auth: [] });',
+  });
+  const stateDir = makePluginLoaderTempDir();
+  const descriptor = await publishSnapshot(stateDir, plugin.dir, "0".repeat(64));
+  const seen: Array<Parameters<typeof preparation.preparePluginGenerationArtifact>[0]> = [];
+  const prepare = preparation.preparePluginGenerationArtifact;
+  vi.spyOn(preparation, "preparePluginGenerationArtifact").mockImplementation(async (params) => {
+    seen.push(params);
+    return await prepare(params);
+  });
+  await using cache = createPluginCache();
+  const registry = await withPluginSourceCaptureStorage({ stateDir, placement: "state" }, () =>
+    withPluginCache(cache, () =>
+      loadOpenClawPluginsAsync({
+        ...reuseOptions(plugin.id, plugin.file),
+        activate: false,
+        runtimeSourceSnapshots: { stateDir, byPluginId: { [plugin.id]: descriptor } },
+      }),
+    ),
+  );
+  expect(registry.plugins.find(({ id }) => id === plugin.id)?.status).toBe("loaded");
+  expect(seen.some((params) => params.sourceSnapshot !== undefined)).toBe(false);
 });

@@ -45,6 +45,7 @@ import {
   preparePluginLoaderAliases,
   resolvePluginRuntimeModulePathWithDiagnostics,
 } from "./sdk-alias.js";
+import { computePluginLiveSourceSignature } from "./plugin-source-live-signature.js";
 import type {
   PluginRuntimeSourceSnapshots,
   PluginSourceSnapshotDescriptor,
@@ -219,13 +220,25 @@ export function createPluginModuleLoader(options: {
       : undefined,
     runtimeSourceSnapshots: options.runtimeSourceSnapshots,
   };
-  // Immutable persisted source is only reused for plugins the current index still owns.
-  const reusableSourceSnapshot = (pluginId: string) => {
+  // Immutable persisted source is only reused for plugins the current index still owns, and only
+  // while the plugin's live source is unchanged since capture; a mutable path/bundled plugin whose
+  // source changed is recaptured instead of being served a stale snapshot.
+  const reusableSourceSnapshot = (pluginId: string, rootDir: string) => {
     const snapshots = captured.runtimeSourceSnapshots;
     const descriptor = snapshots?.byPluginId[pluginId];
-    return descriptor && snapshots
-      ? { sourceSnapshot: { descriptor, stateDir: snapshots.stateDir } }
-      : {};
+    if (!descriptor || !snapshots) {
+      return {};
+    }
+    if (descriptor.liveSourceDigest) {
+      try {
+        if (computePluginLiveSourceSignature(rootDir) !== descriptor.liveSourceDigest) {
+          return {};
+        }
+      } catch {
+        return {};
+      }
+    }
+    return { sourceSnapshot: { descriptor, stateDir: snapshots.stateDir } };
   };
   const createLoaderForModule = (modulePath: string) => {
     if (captured.installNativeSdkResolver !== false && captured.tryNative !== false) {
@@ -323,7 +336,7 @@ export function createPluginModuleLoader(options: {
               source: modulePath,
               standalone: owner.standalone,
               bundledReload: bundledCodeReload,
-              ...reusableSourceSnapshot(owner.record.id),
+              ...reusableSourceSnapshot(owner.record.id, owner.rootDir),
             };
         const preparedBundledIdentity = sharedBundled
           ? await prepareBundledIdentity(owner.record.id, owner.rootDir)
