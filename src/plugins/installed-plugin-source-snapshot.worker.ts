@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { OpenClawStateDatabase } from "../state/openclaw-state-db-contract.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import { resolveInstalledPluginIndexInstallOwner } from "./installed-plugin-index-install-owner.js";
+import { pluginSourceSnapshotOwnerlessBinding } from "./plugin-source-snapshot-ownerless.js";
 import {
   parseInstalledPluginIndexRow,
   readInstalledPluginIndexRow,
@@ -34,13 +35,22 @@ export function updateInstalledPluginSourceSnapshotsInDatabase(
       if (!index) {
         return null;
       }
-      const matches = (pluginId: string, installOwner: string, rootDir: string, hash: string) =>
-        index.plugins.find(
-          (plugin) =>
-            plugin.pluginId === pluginId &&
-            resolveInstalledPluginIndexInstallOwner(plugin) === installOwner &&
-            plugin.rootDir === rootDir &&
-            plugin.installRecordHash === hash,
+      const matches = (
+        pluginId: string,
+        installOwner: string | undefined,
+        rootDir: string,
+        hash: string,
+      ) =>
+        index.plugins.find((plugin) =>
+          !installOwner
+            ? plugin.pluginId === pluginId &&
+              !resolveInstalledPluginIndexInstallOwner(plugin) &&
+              plugin.rootDir === rootDir &&
+              hash === pluginSourceSnapshotOwnerlessBinding(pluginId, rootDir)
+            : plugin.pluginId === pluginId &&
+              resolveInstalledPluginIndexInstallOwner(plugin) === installOwner &&
+              plugin.rootDir === rootDir &&
+              plugin.installRecordHash === hash,
         );
       for (const publication of changes.sourceSnapshots ?? []) {
         const plugin = matches(

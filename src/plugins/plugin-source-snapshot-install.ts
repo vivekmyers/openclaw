@@ -17,7 +17,7 @@ import { computePluginLiveSourceSignature } from "./plugin-source-live-signature
 import type { PluginSourceSnapshotPublication } from "./plugin-source-snapshot.types.js";
 
 /** Opaque, deterministic build-resolution fact binding a snapshot to its captured source. */
-const buildResolutionDigestFor = (rootDir: string) =>
+export const buildResolutionDigestFor = (rootDir: string) =>
   createHash("sha256").update(`plugin-source-build:${rootDir}`).digest("hex");
 
 export async function preparePluginInstallSourceSnapshots(params: {

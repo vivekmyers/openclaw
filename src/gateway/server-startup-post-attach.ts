@@ -173,6 +173,41 @@ export async function startGatewayPostAttachRuntime(params: {
   }
 
   let pluginRegistry = params.pluginRegistry;
+  let snapshotPublisherScheduled = false;
+  // Best-effort: publish a source snapshot for startup plugins that have no installer identity
+  // (path/local plugins) so a later boot reuses captured source instead of recapturing it. Never
+  // blocks startup, and a failure only warns.
+  const scheduleStartupPluginSnapshotPublisher = (registry: PluginRegistry) => {
+    if (snapshotPublisherScheduled || params.minimalTestGateway) {
+      return;
+    }
+    snapshotPublisherScheduled = true;
+    const sidecar = schedulePostReadySidecarTask({
+      name: "sidecars.plugin-source-snapshots",
+      startupTrace: params.startupTrace,
+      log: params.log,
+      shouldRun: () => params.isClosing?.() !== true,
+      waitForPostReadyWork: params.waitForPostReadyWork,
+      run: async (isStopped) => {
+        const current = params.getCurrentPluginRegistry?.() ?? registry;
+        const { publishStartupPluginSourceSnapshots } = await import(
+          "../plugins/plugin-source-snapshot-boot-publisher.js"
+        );
+        const result = await publishStartupPluginSourceSnapshots({
+          plugins: current.plugins.map((plugin) => ({
+            pluginId: plugin.id,
+            rootDir: plugin.rootDir,
+            origin: plugin.origin,
+          })),
+          isStopped,
+        });
+        for (const warning of result.warnings) {
+          params.log.warn(warning);
+        }
+      },
+    });
+    params.onGatewayLifetimeSidecars(sidecar);
+  };
   const loadStartupPluginsIfNeeded = async () => {
     if (params.minimalTestGateway || !params.loadStartupPlugins) {
       return;
@@ -220,6 +255,7 @@ export async function startGatewayPostAttachRuntime(params: {
       ],
       ["gatewayMethodCount", loaded.gatewayMethods.length],
     ]);
+    scheduleStartupPluginSnapshotPublisher(pluginRegistry);
   };
   let startupLogPromise: Promise<void> | undefined;
   const startupLogSettled = createDeferredCore();

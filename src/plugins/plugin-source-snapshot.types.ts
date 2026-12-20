@@ -50,7 +50,8 @@ export type PluginSourceSnapshotBinding = Pick<
 
 export type PluginSourceSnapshotPublication = {
   pluginId: string;
-  installOwner: string;
+  /** Installer identity; absent for a path/local plugin published by the boot-time publisher. */
+  installOwner?: string;
   rootDir: string;
   descriptor: Omit<PluginSourceSnapshotDescriptor, "installedRevision">;
 };
