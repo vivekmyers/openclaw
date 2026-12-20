@@ -45,6 +45,11 @@ import {
   preparePluginLoaderAliases,
   resolvePluginRuntimeModulePathWithDiagnostics,
 } from "./sdk-alias.js";
+import { computePluginLiveSourceSignature } from "./plugin-source-live-signature.js";
+import type {
+  PluginRuntimeSourceSnapshots,
+  PluginSourceSnapshotDescriptor,
+} from "./plugin-source-snapshot.types.js";
 import type { OpenClawPluginDefinition } from "./types.js";
 
 const LAZY_RUNTIME_PROPERTIES = {
@@ -171,6 +176,31 @@ async function prepareBundledIdentity(
   }
 }
 
+/**
+ * Reuse a persisted source snapshot when present, but never let a stale, removed, or
+ * inaccessible snapshot fail a plugin load: recapture the current source on any error.
+ */
+type PluginArtifactCapture = {
+  rootDir: string;
+  source: string | readonly string[];
+  standalone?: boolean;
+  independentOperationSource?: true;
+  bundledReload?: boolean;
+  sourceSnapshot?: { descriptor: PluginSourceSnapshotDescriptor; stateDir: string };
+};
+
+async function preparePluginArtifactWithSnapshotFallback(capture: PluginArtifactCapture) {
+  const { preparePluginGenerationArtifact } = await import("./plugin-generation-worker.js");
+  if (!capture.sourceSnapshot) {
+    return await preparePluginGenerationArtifact(capture);
+  }
+  try {
+    return await preparePluginGenerationArtifact(capture);
+  } catch {
+    return await preparePluginGenerationArtifact({ ...capture, sourceSnapshot: undefined });
+  }
+}
+
 export function createPluginModuleLoader(options: {
   devSourceRoot?: string | null;
   pluginSdkResolution?: PluginSdkResolutionPreference;
@@ -178,6 +208,8 @@ export function createPluginModuleLoader(options: {
   loaderFilename?: string;
   installNativeSdkResolver?: boolean;
   expectedSourceDigests?: Readonly<Record<string, string>>;
+  /** Persisted immutable source snapshots reused in place of a fresh capture when present. */
+  runtimeSourceSnapshots?: PluginRuntimeSourceSnapshots;
   bundledCodeReloadPluginIds?: readonly string[];
 }) {
   const cache = getPluginCache();
@@ -186,6 +218,27 @@ export function createPluginModuleLoader(options: {
     expectedSourceDigests: options.expectedSourceDigests
       ? { ...options.expectedSourceDigests }
       : undefined,
+    runtimeSourceSnapshots: options.runtimeSourceSnapshots,
+  };
+  // Immutable persisted source is only reused for plugins the current index still owns, and only
+  // while the plugin's live source is unchanged since capture; a mutable path/bundled plugin whose
+  // source changed is recaptured instead of being served a stale snapshot.
+  const reusableSourceSnapshot = (pluginId: string, rootDir: string) => {
+    const snapshots = captured.runtimeSourceSnapshots;
+    const descriptor = snapshots?.byPluginId[pluginId];
+    if (!descriptor || !snapshots) {
+      return {};
+    }
+    if (descriptor.liveSourceDigest) {
+      try {
+        if (computePluginLiveSourceSignature(rootDir) !== descriptor.liveSourceDigest) {
+          return {};
+        }
+      } catch {
+        return {};
+      }
+    }
+    return { sourceSnapshot: { descriptor, stateDir: snapshots.stateDir } };
   };
   const createLoaderForModule = (modulePath: string) => {
     if (captured.installNativeSdkResolver !== false && captured.tryNative !== false) {
@@ -283,14 +336,13 @@ export function createPluginModuleLoader(options: {
               source: modulePath,
               standalone: owner.standalone,
               bundledReload: bundledCodeReload,
+              ...reusableSourceSnapshot(owner.record.id, owner.rootDir),
             };
         const preparedBundledIdentity = sharedBundled
           ? await prepareBundledIdentity(owner.record.id, owner.rootDir)
           : undefined;
         const preparedArtifact = capture
-          ? await (
-              await import("./plugin-generation-worker.js")
-            ).preparePluginGenerationArtifact(capture)
+          ? await preparePluginArtifactWithSnapshotFallback(capture)
           : undefined;
         try {
           if (cache.retirement || isPluginRegistryRetired(owner.registry)) {

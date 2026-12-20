@@ -16,6 +16,8 @@ export const PluginSourceSnapshotDescriptorSchema = z.strictObject({
   contentDigest: z.string().min(1),
   dependencyClosureDigest: z.string().min(1),
   buildResolutionDigest: z.string().min(1),
+  /** Live-source fingerprint recorded at capture; a mismatch before reuse forces a recapture. */
+  liveSourceDigest: z.string().min(1).optional(),
   platform: z.string().min(1),
   arch: z.string().min(1),
   abi: z.string().min(1),
@@ -30,6 +32,12 @@ export const PluginSourceSnapshotDescriptorSchema = z.strictObject({
 
 export type PluginSourceSnapshotDescriptor = z.infer<typeof PluginSourceSnapshotDescriptorSchema>;
 
+/** Runtime-reachable persisted snapshots, keyed by plugin id, with their capture owner. */
+export type PluginRuntimeSourceSnapshots = {
+  stateDir: string;
+  byPluginId: Readonly<Record<string, PluginSourceSnapshotDescriptor>>;
+};
+
 export type PluginSourceSnapshotBinding = Pick<
   PluginSourceSnapshotDescriptor,
   | "installRecordHash"
@@ -37,11 +45,13 @@ export type PluginSourceSnapshotBinding = Pick<
   | "dependencyClosureDigest"
   | "buildResolutionDigest"
   | "packageIntegrity"
+  | "liveSourceDigest"
 >;
 
 export type PluginSourceSnapshotPublication = {
   pluginId: string;
-  installOwner: string;
+  /** Installer identity; absent for a path/local plugin published by the boot-time publisher. */
+  installOwner?: string;
   rootDir: string;
   descriptor: Omit<PluginSourceSnapshotDescriptor, "installedRevision">;
 };

@@ -78,7 +78,8 @@ export function copyPluginInstallRecordMap<T>(
   return copied;
 }
 
-function parsePluginInstallRecord(value: unknown): PluginInstallRecord | null {
+/** Normalize one install record exactly as the persisted store does (parse + trim fields). */
+export function normalizePluginInstallRecord(value: unknown): PluginInstallRecord | null {
   const parsed = PluginInstallRecordSchema.safeParse(value);
   if (!parsed.success) {
     return null;
@@ -115,7 +116,7 @@ export function parsePluginInstallRecordMap(
   }
   const records = createPluginInstallRecordMap<PluginInstallRecord>();
   for (const [pluginId, rawRecord] of Object.entries(value)) {
-    const record = parsePluginInstallRecord(rawRecord);
+    const record = normalizePluginInstallRecord(rawRecord);
     if (!record) {
       return null;
     }

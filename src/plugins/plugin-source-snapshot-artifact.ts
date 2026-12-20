@@ -395,6 +395,7 @@ function validateSnapshot(stateDir: string, descriptor: PluginSourceSnapshotDesc
     "dependencyClosureDigest",
     "buildResolutionDigest",
     "packageIntegrity",
+    "liveSourceDigest",
     "platform",
     "arch",
     "abi",

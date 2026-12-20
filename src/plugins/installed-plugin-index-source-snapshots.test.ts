@@ -14,6 +14,7 @@ import {
 import { parseInstalledPluginIndex } from "./installed-plugin-index-store.js";
 import { diffInstalledPluginIndexInvalidationReasons } from "./installed-plugin-index.js";
 import { withPluginLifecycleLeaseAsync } from "./plugin-lifecycle-lease.js";
+import { pluginSourceSnapshotOwnerlessBinding } from "./plugin-source-snapshot-ownerless.js";
 import { createInstalledPluginIndexCandidate } from "./test-helpers/installed-plugin-index.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
@@ -85,6 +86,70 @@ describe("installed source snapshot metadata", () => {
     const second = await refresh(f.params);
     expect(second.revision).toBeGreaterThan(first.revision);
     expect(second.index.plugins[0]?.sourceSnapshot).toEqual(expected);
+  });
+
+  it("publishes and retains an ownerless snapshot for a path plugin and drops it when the source moves", async () => {
+    const stateDir = tempDirs.make("plugin-snapshot-ownerless");
+    const env = {
+      ...process.env,
+      OPENCLAW_STATE_DIR: stateDir,
+      OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+    };
+    const rootDir = path.join(stateDir, "demo");
+    fs.mkdirSync(rootDir);
+    const store = indexStoreFixture(stateDir, env);
+    const digests = { contentDigest: "c".repeat(64), dependencyClosureDigest: "d".repeat(64) };
+    const descriptor = {
+      formatVersion: 1,
+      generation: "generation-ownerless",
+      installRecordHash: pluginSourceSnapshotOwnerlessBinding("demo", rootDir),
+      ...digests,
+      buildResolutionDigest: "resolution-digest",
+      liveSourceDigest: "f".repeat(64),
+      platform: process.platform,
+      arch: process.arch,
+      abi: process.versions.modules,
+      artifact: {
+        path: path.join(stateDir, "artifact"),
+        identity: "identity",
+        manifestIdentity: "manifest-identity",
+        manifestDigest: "manifest-digest",
+        tokenIdentity: "token-identity",
+      },
+    };
+    const params = {
+      env,
+      candidates: [createInstalledPluginIndexCandidate(rootDir)],
+      installRecords: {},
+      reason: "source-changed" as const,
+    };
+    const first = await refresh({
+      ...params,
+      sourceSnapshots: [{ pluginId: "demo", rootDir, descriptor }],
+    });
+    const expected = { ...descriptor, installedRevision: first.revision };
+    expect(first.index.plugins[0]?.sourceSnapshot).toEqual(expected);
+    expect((await store.read())?.plugins[0]?.sourceSnapshot).toEqual(expected);
+
+    const retained = await refresh(params);
+    expect(retained.index.plugins[0]?.sourceSnapshot).toEqual(expected);
+
+    const movedRoot = path.join(stateDir, "demo-moved");
+    fs.mkdirSync(movedRoot);
+    const moved = await refresh({
+      ...params,
+      candidates: [createInstalledPluginIndexCandidate(movedRoot)],
+    });
+    expect(moved.index.plugins[0]).not.toHaveProperty("sourceSnapshot");
+    expect(moved.index.retiredSourceSnapshots ?? []).toContainEqual(expected);
+
+    const staleBinding = await refresh({
+      ...params,
+      sourceSnapshots: [
+        { pluginId: "demo", rootDir, descriptor: { ...descriptor, generation: "generation-two" } },
+      ],
+    });
+    expect(staleBinding).toBeTruthy();
   });
 
   it("replaces same-record generations and invalidates registry consumers", async () => {

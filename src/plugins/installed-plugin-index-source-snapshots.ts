@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { getPluginInstallRecordMapEntry } from "../config/plugin-install-record-map.js";
 import { hashJson } from "./installed-plugin-index-hash.js";
 import { resolveInstalledPluginIndexInstallOwner } from "./installed-plugin-index-install-owner.js";
+import { pluginSourceSnapshotOwnerlessBinding } from "./plugin-source-snapshot-ownerless.js";
 import type {
   InstalledPluginIndex,
   InstalledPluginIndexRecord,
@@ -13,7 +14,23 @@ import {
   type PluginSourceSnapshotIndexChange,
   type PluginSourceSnapshotIndexState,
   type PluginSourceSnapshotDescriptor,
+  type PluginRuntimeSourceSnapshots,
 } from "./plugin-source-snapshot.types.js";
+
+/** Persisted, valid snapshots the runtime loader may reuse for the current index generation. */
+export function extractRuntimePluginSourceSnapshots(
+  index: InstalledPluginIndex,
+  stateDir: string,
+): PluginRuntimeSourceSnapshots | undefined {
+  const byPluginId: Record<string, PluginSourceSnapshotDescriptor> = {};
+  for (const plugin of index.plugins) {
+    const parsed = PluginSourceSnapshotDescriptorSchema.safeParse(plugin.sourceSnapshot);
+    if (parsed.success) {
+      byPluginId[plugin.pluginId] = parsed.data;
+    }
+  }
+  return Object.keys(byPluginId).length ? { stateDir, byPluginId } : undefined;
+}
 
 export function reconcileRetiredPluginSourceSnapshots(
   previous: InstalledPluginIndex | null,
@@ -209,6 +226,19 @@ function hasSameInstallOwner(
   );
 }
 
+/** A refresh retains a snapshot only for the same binding: install record, or ownerless root. */
+function hasSameSnapshotBinding(
+  prior: InstalledPluginIndexRecord,
+  current: InstalledPluginIndexRecord,
+): boolean {
+  if (hasSameInstallOwner(prior, current)) {
+    return true;
+  }
+  const priorOwner = resolveInstalledPluginIndexInstallOwner(prior);
+  const currentOwner = resolveInstalledPluginIndexInstallOwner(current);
+  return !priorOwner && !currentOwner && Boolean(prior.rootDir) && prior.rootDir === current.rootDir;
+}
+
 function projectPluginSourceSnapshotWarnings(index: InstalledPluginIndex): void {
   index.diagnostics = [
     ...index.diagnostics.filter(
@@ -239,7 +269,7 @@ export function preservePluginSourceSnapshots(
     const prior = records.get(plugin.pluginId);
     delete plugin.sourceSnapshot;
     delete plugin.sourceSnapshotWarning;
-    if (prior && hasSameInstallOwner(prior, plugin)) {
+    if (prior && hasSameSnapshotBinding(prior, plugin)) {
       if (Object.hasOwn(prior, "sourceSnapshot")) {
         plugin.sourceSnapshot = prior.sourceSnapshot;
       }
@@ -261,18 +291,30 @@ export function applyPluginSourceSnapshotChanges(
   const changed = new Set<string>();
   const takeRecord = (
     pluginId: string,
-    installOwner: string,
+    installOwner: string | undefined,
     rootDir: string,
-    installRecordHash: string,
+    installRecordHash?: string,
   ) => {
     if (changed.has(pluginId)) {
       throw new Error(`Duplicate source snapshot publication for plugin ${pluginId}`);
     }
     changed.add(pluginId);
     const record = records.get(pluginId);
+    if (!installOwner) {
+      // An ownerless record (a path/local plugin with no installer identity) binds its snapshot to
+      // the plugin id plus source root instead of an install-record revision.
+      if (
+        !record ||
+        resolveInstalledPluginIndexInstallOwner(record) ||
+        record.rootDir !== rootDir ||
+        installRecordHash !== pluginSourceSnapshotOwnerlessBinding(pluginId, rootDir)
+      ) {
+        throw new Error(`Source snapshot no longer matches installed plugin ${pluginId}`);
+      }
+      return record;
+    }
     const install = index.installRecords[installOwner];
     if (
-      !installOwner ||
       !installRecordHash ||
       !install ||
       hashJson(install) !== installRecordHash ||
@@ -312,23 +354,29 @@ export function applyPluginSourceSnapshotChanges(
       publication.rootDir,
       descriptor.installRecordHash,
     );
-    const install = index.installRecords[publication.installOwner];
-    if ((install?.integrity ?? install?.npmIntegrity) !== descriptor.packageIntegrity) {
-      throw new Error(
-        `Source snapshot integrity differs from installed plugin ${publication.pluginId}`,
+    if (publication.installOwner) {
+      const install = index.installRecords[publication.installOwner];
+      if ((install?.integrity ?? install?.npmIntegrity) !== descriptor.packageIntegrity) {
+        throw new Error(
+          `Source snapshot integrity differs from installed plugin ${publication.pluginId}`,
+        );
+      }
+      const digests = getPluginInstallRecordMapEntry(
+        install?.sourceSnapshotDigests,
+        publication.pluginId,
       );
-    }
-    const digests = getPluginInstallRecordMapEntry(
-      install?.sourceSnapshotDigests,
-      publication.pluginId,
-    );
-    if (
-      !digests ||
-      digests.contentDigest !== descriptor.contentDigest ||
-      digests.dependencyClosureDigest !== descriptor.dependencyClosureDigest
-    ) {
+      if (
+        !digests ||
+        digests.contentDigest !== descriptor.contentDigest ||
+        digests.dependencyClosureDigest !== descriptor.dependencyClosureDigest
+      ) {
+        throw new Error(
+          `Source snapshot content differs from installed plugin ${publication.pluginId}`,
+        );
+      }
+    } else if (descriptor.packageIntegrity !== undefined) {
       throw new Error(
-        `Source snapshot content differs from installed plugin ${publication.pluginId}`,
+        `Ownerless source snapshot for plugin ${publication.pluginId} must not carry package integrity`,
       );
     }
     record.sourceSnapshot = descriptor;
