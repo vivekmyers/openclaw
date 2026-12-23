@@ -219,6 +219,8 @@ This needs an installed build whose `package.json` declares `openclaw.immutableI
 
 SQLite agent databases keep usage in `session_usage_sources`, `session_usage_quarters`, `session_usage_models`, and `session_usage_tools`. Deleting a SQLite session keeps its past spend.
 
+A source's `rollup_key` carries the absolute store path, so a session whose store moved (offload, relocation, manager change) also left earlier source rows behind with a full copy of the same history. A session's canonical source is its highest `source_id`: the writers continue that row across a path change, and the `session_usage_canonical_sources`, `session_usage_canonical_quarters`, `session_usage_canonical_models` and `session_usage_canonical_tools` views expose one row per session. Sum usage through those views, never by summing the base tables directly.
+
 ### Usage-ranked tool index
 
 The opt-in `agent_tool_usage` table stores a success score per tool, with no call details. Unused entries expire after 90 days, and incognito sessions are never counted. See [usage-ranked tool index](/concepts/experimental-features#usage-ranked-tool-index).

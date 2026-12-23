@@ -145,6 +145,40 @@ export type SessionUsageRowsWrite = {
   recount?: true;
 };
 
+// A session's usage source is identified by its session, not by the absolute store path in
+// rollup_key: when an agent's store moves (offload, relocation, manager change), the next scan
+// must continue the existing source instead of copying the whole history into a second row that
+// every reader then counts twice. Re-point the stored key at the current path in place.
+export function adoptSessionUsageSourceForWrite(db: EngineConnection, rollupId: string): void {
+  const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
+  const marker = parseSqliteSessionFileMarker(rollupId);
+  if (!marker) {
+    return;
+  }
+  const prefix = `sqlite:${marker.agentId}:${marker.sessionId}:`;
+  const end = `sqlite:${marker.agentId}:${marker.sessionId};`;
+  const existing = executeSqliteQuerySync(
+    db,
+    kysely
+      .selectFrom("session_usage_sources")
+      .select(["source_id", "rollup_key"])
+      .where("rollup_key", ">=", prefix)
+      .where("rollup_key", "<", end)
+      .orderBy("source_id", "desc")
+      .limit(1),
+  ).rows[0];
+  if (!existing || existing.rollup_key === rollupId) {
+    return;
+  }
+  executeSqliteQuerySync(
+    db,
+    kysely
+      .updateTable("session_usage_sources")
+      .set({ rollup_key: rollupId })
+      .where("source_id", "=", existing.source_id),
+  );
+}
+
 export function writeSessionUsageRowsInDatabase(
   db: EngineConnection,
   params: readonly SessionUsageRowsWrite[],
@@ -176,6 +210,7 @@ export function writeSessionUsageRowsInDatabase(
   const sourceIds: number[] = [];
   for (const write of params) {
     const factColumns = sourceFactColumns(write.rollupId, write.facts, write.updatedAt);
+    adoptSessionUsageSourceForWrite(db, write.rollupId);
     const stored = executeSqliteQuerySync(
       db,
       kysely

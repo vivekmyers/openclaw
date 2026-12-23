@@ -1104,8 +1104,11 @@ pop AS MATERIALIZED (
       ELSE 0 END AS state,
     coalesce(s.scanned_at, 0) AS scanned_at, NULL AS file_idx
   FROM attr a CROSS JOIN session_windows w ON w.session_id = a.session_id
-  LEFT JOIN session_usage_sources s ON s.rollup_key >= ${sourcePrefix} || w.session_id || ':'
-    AND s.rollup_key < ${sourcePrefix} || w.session_id || ';' AND s.session_id = w.session_id
+  LEFT JOIN session_usage_sources s ON s.source_id = (
+      SELECT max(c.source_id) FROM session_usage_sources c
+      WHERE c.rollup_key >= ${sourcePrefix} || w.session_id || ':'
+        AND c.rollup_key < ${sourcePrefix} || w.session_id || ';')
+    AND s.session_id = w.session_id
   LEFT JOIN transcript_rewrite_watermarks rw ON rw.session_id = w.session_id
   UNION ALL
   SELECT k.row_id, s.session_id, NULL, k.source_id, 0, coalesce(s.scanned_at, 0), NULL
@@ -1210,7 +1213,9 @@ miss AS MATERIALIZED (
 range_sources AS MATERIALIZED (
   SELECT r.source_id, ${COUNTED_RULES}
     AND NOT EXISTS (SELECT 1 FROM session_windows w WHERE w.session_id = s.session_id AND ${internal})
-    AND s.rollup_key NOT IN ${sqliteStringSet(excludedFiles)} AS counted
+    AND s.rollup_key NOT IN ${sqliteStringSet(excludedFiles)}
+    AND s.source_id = (SELECT max(c.source_id) FROM session_usage_sources c
+      WHERE c.session_id = s.session_id) AS counted
   FROM range_quarter_sources r JOIN session_usage_sources s ON s.source_id = r.source_id
 ),
 tq AS MATERIALIZED (

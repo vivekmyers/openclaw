@@ -223,6 +223,33 @@ CREATE INDEX IF NOT EXISTS session_usage_tools_by_time ON session_usage_tools (
   quarter_time, source_id, tool, calls
 );
 
+-- A session's rollup_key carries the absolute store path, so a moved or re-parented store used to
+-- split one session's history into several source rows that every sum counted again. The canonical
+-- source of a session is its highest source_id; these views are the contract for readers that must
+-- not double count, and the index makes the per-session lookup a seek.
+CREATE INDEX IF NOT EXISTS session_usage_sources_by_session ON session_usage_sources (
+  session_id, source_id
+);
+
+CREATE VIEW IF NOT EXISTS session_usage_canonical_sources AS
+SELECT s.* FROM session_usage_sources s
+WHERE s.source_id = (
+  SELECT max(c.source_id) FROM session_usage_sources c
+  WHERE c.session_id = s.session_id
+    OR (c.session_id IS NULL AND s.session_id IS NULL AND c.rollup_key = s.rollup_key));
+
+CREATE VIEW IF NOT EXISTS session_usage_canonical_quarters AS
+SELECT q.* FROM session_usage_quarters q
+JOIN session_usage_canonical_sources s ON s.source_id = q.source_id;
+
+CREATE VIEW IF NOT EXISTS session_usage_canonical_models AS
+SELECT m.* FROM session_usage_models m
+JOIN session_usage_canonical_sources s ON s.source_id = m.source_id;
+
+CREATE VIEW IF NOT EXISTS session_usage_canonical_tools AS
+SELECT t.* FROM session_usage_tools t
+JOIN session_usage_canonical_sources s ON s.source_id = t.source_id;
+
 -- The overview reads every session's usage facts from this index alone, never the entry.
 CREATE INDEX IF NOT EXISTS session_nodes_usage_creator ON session_nodes (
   session_key, (${SESSION_NODE_USAGE_FACTS_SQL})
@@ -246,6 +273,7 @@ const ensureNativeSessionUsageSchema = createSqliteSchemaEnsurer(() => SESSION_U
     "session_usage_quarters_by_time",
     "session_usage_models_by_time",
     "session_usage_tools_by_time",
+    "session_usage_sources_by_session",
     "session_nodes_usage_creator",
     SESSION_NODE_USAGE_RESTRICTED_INDEX,
     "idx_agent_session_windows_transcript_updated_at",
